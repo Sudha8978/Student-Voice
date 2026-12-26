@@ -1,6 +1,6 @@
 # KIET Student Voice
 
-KIET Student Voice is a student feedback and campus problem-management website.
+KIET Student Voice is a Smart Campus Problem Management System and student feedback portal. Students can report campus issues, track complaint status, vote on common problems, and receive notifications, while management can monitor and resolve campus issues.
 
 ## Features
 
