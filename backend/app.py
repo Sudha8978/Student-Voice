@@ -109,6 +109,24 @@ def initialize_problem_database():
                 """
             )
 
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS update_reads (
+                user_id INT NOT NULL,
+                update_id INT NOT NULL,
+                read_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, update_id)
+            ) ENGINE=InnoDB
+        """)
+
+        cursor.execute("""
+            DELETE n
+            FROM notifications n
+            JOIN updates u
+              ON n.title = u.title AND n.message = u.message
+            JOIN users s ON s.id = n.user_id
+            WHERE s.role = 'student' AND n.problem_id IS NULL
+        """)
+
         cursor.execute(
             "SHOW COLUMNS FROM problems LIKE %s",
             ("student_feedback",)

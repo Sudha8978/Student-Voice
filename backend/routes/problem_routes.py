@@ -116,11 +116,11 @@ def submit_problem():
         problem_id = cursor.lastrowid
 
         cursor.execute(
-            "SELECT id FROM users WHERE role='management'"
+            "SELECT id FROM users WHERE role IN ('management', 'student')"
         )
-        managers = cursor.fetchall()
+        recipients = cursor.fetchall()
 
-        for manager in managers:
+        for recipient in recipients:
             cursor.execute(
                 """
                 INSERT INTO notifications
@@ -128,7 +128,7 @@ def submit_problem():
                 VALUES (%s, %s, %s, %s)
                 """,
                 (
-                    manager[0],
+                    recipient[0],
                     "New Problem Submitted",
                     user["username"] + " submitted a new problem: " + title,
                     problem_id
@@ -201,13 +201,16 @@ def get_problems():
                 ON p.category_id = c.id
 
             LEFT JOIN votes v
+
                 ON p.id = v.problem_id
+
+            WHERE (%s = 'management' OR p.user_id = %s)
 
             GROUP BY p.id
 
             ORDER BY p.created_at DESC
             """,
-            (user["id"],)
+            (user["id"], user["role"], user["id"])
         )
 
         problems = cursor.fetchall()

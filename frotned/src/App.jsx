@@ -11,6 +11,7 @@ import {
   solveProblem,
   fetchNotifications,
   markAllNotificationsRead,
+  markManagementUpdatesRead,
   submitProblemFeedback,
   voteForProblem
 } from "./api";
@@ -21,6 +22,7 @@ import {
   useNavigate,
   NavLink,
   Navigate,
+  useLocation,
   useParams
 } from "react-router-dom";
 
@@ -149,6 +151,8 @@ function useUpdates() {
 
   useEffect(() => {
     refreshUpdates();
+    const interval = window.setInterval(refreshUpdates, 15000);
+    return () => window.clearInterval(interval);
   }, [refreshUpdates]);
 
   return { updates, loading, error, refreshUpdates };
@@ -178,6 +182,8 @@ function useNotifications() {
 
   useEffect(() => {
     refreshNotifications();
+    const interval = window.setInterval(refreshNotifications, 15000);
+    return () => window.clearInterval(interval);
   }, [refreshNotifications]);
 
   return {
@@ -442,20 +448,42 @@ function Login() {
 
 function Sidebar({ role }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { notifications, refreshNotifications } = useNotifications();
+  const { updates, refreshUpdates } = useUpdates();
   const unreadCount = notifications.filter(
     notification => !notification.is_read
   ).length;
+  const unreadUpdatesCount = updates.filter(
+    update => update.is_unread
+  ).length;
 
   useEffect(() => {
-    const interval = window.setInterval(refreshNotifications, 15000);
-    return () => window.clearInterval(interval);
-  }, [refreshNotifications]);
+    if (role !== "student" || location.pathname !== "/student/updates") {
+      return;
+    }
+
+    markManagementUpdatesRead()
+      .then(() => Promise.all([
+        refreshUpdates(),
+        refreshNotifications()
+      ]))
+      .catch(error => {
+        console.error(error);
+        alert(error.message || "Could not mark updates as read");
+      });
+  }, [
+    role,
+    location.pathname,
+    refreshNotifications,
+    refreshUpdates
+  ]);
 
   const studentMenu = [
     ["home", "Home", HomeIcon],
     ["problems", "Problems", AlertTriangle],
     ["notifications", "Notifications", Bell],
+    ["updates", "Updates", Megaphone],
     ["analysis", "Analysis", BarChart3]
   ];
 
@@ -503,6 +531,13 @@ function Sidebar({ role }) {
             {path === "notifications" && unreadCount > 0 && (
               <span className="notification-badge">{unreadCount}</span>
             )}
+            {path === "updates" &&
+              role === "student" &&
+              unreadUpdatesCount > 0 && (
+                <span className="notification-badge">
+                  {unreadUpdatesCount}
+                </span>
+              )}
           </NavLink>
         ))}
 
@@ -612,6 +647,15 @@ function Home({ role }) {
       </div>
 
       {updatesError && <p role="alert">{updatesError}</p>}
+
+      {role === "student" && (
+        <UpdateFeed
+          updates={updates.slice(0, 5)}
+          loading={loadingUpdates}
+          error={updatesError}
+          title="Latest Management Updates"
+        />
+      )}
 
       <div className="panel">
 
@@ -922,6 +966,15 @@ function Notifications({ role }) {
       .catch(error => console.error(error));
   }, [refreshNotifications]);
 
+  useEffect(() => {
+    if (isStudent) {
+      return undefined;
+    }
+
+    const interval = window.setInterval(refreshProblems, 15000);
+    return () => window.clearInterval(interval);
+  }, [isStudent, refreshProblems]);
+
   async function markAsSolved(problemId) {
     try {
       setSolvingProblemId(problemId);
@@ -968,19 +1021,23 @@ function Notifications({ role }) {
   }
 
   const loading = isStudent ? loadingNotifications : loadingProblems;
-  const error = isStudent ? notificationsError : problemsError;
+  const error = isStudent
+    ? notificationsError
+    : notificationsError || problemsError;
+  const feedbackNotifications = notifications.filter(
+    notification => notification.title === "Student Feedback"
+  );
 
   return (
     <div className="content">
 
       <h1>Notifications</h1>
 
-      <div className="panel">
+      {isStudent ? (
+        <div className="panel">
+          {loading && <p>Loading notifications...</p>}
+          {error && <p role="alert">{error}</p>}
 
-        {loading && <p>Loading notifications...</p>}
-        {error && <p role="alert">{error}</p>}
-
-        {isStudent ? (
           <>
             {notifications.map(notification => (
               <div className="problem-item" key={notification.id}>
@@ -1025,67 +1082,70 @@ function Notifications({ role }) {
                 <p>No notifications available.</p>
               )}
           </>
-        ) : (
-          <>
-            {notifications
-              .filter(notification =>
-                notification.title === "Student Feedback" ||
-                notification.title === "New Problem Submitted"
-              )
-              .map(notification => (
-                <div className="problem-item" key={`notification-${notification.id}`}>
-                  <Bell />
-                  <h3>{notification.title}</h3>
-                  <p>{notification.message}</p>
-                  <small>{notification.date}</small>
-                </div>
-              ))}
+        </div>
+      ) : (
+        <>
+          {loading && <p>Loading notifications...</p>}
+          {error && <p role="alert">{error}</p>}
+
+          <div className="panel">
+            <h2>Student Feedback</h2>
+
+            {feedbackNotifications.map(notification => (
+              <div className="problem-item" key={notification.id}>
+                <Bell />
+                <p>{notification.message}</p>
+                <small>{notification.date}</small>
+              </div>
+            ))}
+
+            {!loadingNotifications &&
+              !notificationsError &&
+              feedbackNotifications.length === 0 && (
+                <p>No student feedback available.</p>
+              )}
+          </div>
+
+          <div className="panel">
+            <h2>Student Problem Submissions</h2>
 
             {problems.map(problem => (
-              <div className="problem-item" key={`problem-${problem.id}`}>
+              <div className="problem-item" key={problem.id}>
                 <Bell />
                 <h3>{problem.title}</h3>
                 <p>{problem.description}</p>
+                <p>Submitted by: {problem.submittedBy}</p>
                 {problem.image && (
-                  <img
-                    className="proof-image"
-                    src={problem.image}
-                    alt="Proof"
-                  />
+                <img
+                  className="proof-image"
+                  src={problem.image}
+                  alt="Problem attachment"
+                />
                 )}
                 <p>Status: {problem.status}</p>
-                {problem.student_feedback && (
-                  <p className="feedback-confirmation">
-                    Student feedback: {problem.student_feedback}
-                  </p>
-                )}
                 <small>{problem.date}</small>
                 {problem.status === "Pending" && (
-                  <button
-                    className="solve-btn"
-                    onClick={() => markAsSolved(problem.id)}
-                    disabled={solvingProblemId === problem.id}
-                  >
-                    {solvingProblemId === problem.id
-                      ? "Marking..."
-                      : "Mark as Solved"}
-                  </button>
+                <button
+                  className="solve-btn"
+                  onClick={() => markAsSolved(problem.id)}
+                  disabled={solvingProblemId === problem.id}
+                >
+                  {solvingProblemId === problem.id
+                    ? "Marking..."
+                    : "Mark as Solved"}
+                </button>
                 )}
               </div>
             ))}
 
             {!loadingProblems &&
               !problemsError &&
-              problems.length === 0 &&
-              notifications.filter(
-                notification => notification.title === "Student Feedback"
-              ).length === 0 && (
-                <p>No notifications available.</p>
+              problems.length === 0 && (
+                <p>No student problem submissions available.</p>
               )}
-          </>
-        )}
-
-      </div>
+          </div>
+        </>
+      )}
 
     </div>
   );
@@ -1160,7 +1220,30 @@ function Analysis() {
 
 // MANAGEMENT UPDATES
 
-function Updates() {
+function UpdateFeed({ updates, loading, error, title }) {
+  return (
+    <div className="panel">
+      <h2>{title}</h2>
+
+      {loading && <p>Loading updates...</p>}
+      {error && <p role="alert">{error}</p>}
+
+      {!loading && !error && updates.map(update => (
+        <div className="problem-item" key={update.id}>
+          <h3>{update.title}</h3>
+          <p>{update.message}</p>
+          <small>{update.date}</small>
+        </div>
+      ))}
+
+      {!loading && !error && updates.length === 0 && (
+        <p>No updates published yet.</p>
+      )}
+    </div>
+  );
+}
+
+function Updates({ role }) {
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [publishing, setPublishing] = useState(false);
@@ -1204,61 +1287,42 @@ function Updates() {
 
       <h1>Management Updates</h1>
 
-      <form
-        className="panel"
-        onSubmit={publish}
-      >
+      {role === "management" && (
+        <form
+          className="panel"
+          onSubmit={publish}
+        >
 
-        <label>Announcement Title</label>
+          <label>Announcement Title</label>
 
-        <input
-          value={title}
-          onChange={e => setTitle(e.target.value)}
-          placeholder="Enter title"
-        />
+          <input
+            value={title}
+            onChange={e => setTitle(e.target.value)}
+            placeholder="Enter title"
+          />
 
-        <label>Message</label>
+          <label>Message</label>
 
-        <textarea
-          value={message}
-          onChange={e => setMessage(e.target.value)}
-          placeholder="Enter message"
-        />
+          <textarea
+            value={message}
+            onChange={e => setMessage(e.target.value)}
+            placeholder="Enter message"
+          />
 
-        <button className="blue-btn" type="submit" disabled={publishing}>
-          <Send size={17} />
-          {publishing ? "Publishing..." : "Publish Update"}
-        </button>
+          <button className="blue-btn" type="submit" disabled={publishing}>
+            <Send size={17} />
+            {publishing ? "Publishing..." : "Publish Update"}
+          </button>
 
-      </form>
+        </form>
+      )}
 
-      <div className="panel">
-
-        <h2>Published Updates</h2>
-
-        {loading && <p>Loading updates...</p>}
-        {error && <p role="alert">{error}</p>}
-
-        {!loading && !error && updates.map(u => (
-          <div
-            className="problem-item"
-            key={u.id}
-          >
-
-            <h3>{u.title}</h3>
-
-            <p>{u.message}</p>
-
-            <small>{u.date}</small>
-
-          </div>
-        ))}
-
-        {!loading && !error && updates.length === 0 && (
-          <p>No updates published yet.</p>
-        )}
-
-      </div>
+      <UpdateFeed
+        updates={updates}
+        loading={loading}
+        error={error}
+        title="Published Updates"
+      />
 
     </div>
   );
@@ -1306,11 +1370,8 @@ function DashboardRoute() {
     screen = <Analysis />;
   }
 
-  else if (
-    page === "updates" &&
-    role === "management"
-  ) {
-    screen = <Updates />;
+  else if (page === "updates") {
+    screen = <Updates role={role} />;
   }
 
   else {

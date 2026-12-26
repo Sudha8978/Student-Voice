@@ -146,6 +146,12 @@ export async function fetchUpdates() {
   return data.updates.map(normalizeUpdate);
 }
 
+export async function markManagementUpdatesRead() {
+  return authenticatedRequest("/api/updates/read", {
+    method: "PATCH"
+  });
+}
+
 export async function fetchNotifications() {
   const data = await authenticatedRequest("/api/notifications/");
   return data.notifications.map(notification => ({
