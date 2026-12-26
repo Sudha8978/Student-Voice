@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+frotned/node_modules/
+
+# Frontend build
+frotned/dist/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment and uploads
+backend/.env
+backend/uploads/
+
+# Editor and system files
+.vscode/
+*.log
