@@ -16,11 +16,27 @@ def get_notifications():
 
     try:
         cursor.execute("""
-            SELECT id, title, message, problem_id, feedback, is_read, created_at
-            FROM notifications
-            WHERE user_id=%s
-            ORDER BY created_at DESC
-        """, (user["id"],))
+            SELECT
+                n.id,
+                n.title,
+                n.message,
+                n.problem_id,
+                n.feedback,
+                n.is_read,
+                n.created_at,
+                (SELECT COUNT(*)
+                 FROM votes v
+                 WHERE v.problem_id=n.problem_id) AS vote_count,
+                EXISTS(
+                    SELECT 1
+                    FROM votes user_vote
+                    WHERE user_vote.problem_id=n.problem_id
+                      AND user_vote.user_id=%s
+                ) AS has_voted
+            FROM notifications n
+            WHERE n.user_id=%s
+            ORDER BY n.created_at DESC
+        """, (user["id"], user["id"]))
 
         notifications = cursor.fetchall()
 

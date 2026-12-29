@@ -141,6 +141,11 @@ export async function fetchProblems() {
   return data.problems.map(normalizeProblem);
 }
 
+export async function fetchProblemFeed() {
+  const data = await authenticatedRequest("/api/problems/feed");
+  return data.problems.map(normalizeProblem);
+}
+
 export async function fetchUpdates() {
   const data = await authenticatedRequest("/api/updates/");
   return data.updates.map(normalizeUpdate);
@@ -156,10 +161,23 @@ export async function fetchNotifications() {
   const data = await authenticatedRequest("/api/notifications/");
   return data.notifications.map(notification => ({
     ...notification,
+    vote_count: Number(notification.vote_count) || 0,
+    has_voted: Boolean(notification.has_voted),
     date: notification.created_at
       ? new Date(notification.created_at).toLocaleString()
       : ""
   }));
+}
+
+export async function fetchAnalysis() {
+  const data = await authenticatedRequest("/api/analysis/");
+  return {
+    ...data,
+    problems: data.problems.map(problem => ({
+      ...problem,
+      votes: Number(problem.vote_count) || 0
+    }))
+  };
 }
 
 export async function markAllNotificationsRead() {
@@ -201,9 +219,22 @@ export async function solveProblem(problemId) {
   });
 }
 
+export async function solveCategoryProblems(category) {
+  return authenticatedRequest("/api/problems/solve-category", {
+    method: "PATCH",
+    body: JSON.stringify({ category })
+  });
+}
+
 export async function voteForProblem(problemId) {
   return authenticatedRequest(`/api/voting/${problemId}`, {
     method: "POST"
+  });
+}
+
+export async function removeVoteForProblem(problemId) {
+  return authenticatedRequest(`/api/voting/${problemId}`, {
+    method: "DELETE"
   });
 }
 

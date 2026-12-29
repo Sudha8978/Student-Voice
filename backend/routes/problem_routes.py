@@ -157,10 +157,7 @@ def submit_problem():
 # --------------------------------
 # 2. GET ALL PROBLEMS
 # --------------------------------
-@problem_bp.route("/", methods=["GET"])
-@jwt_required()
-def get_problems():
-
+def _list_problems(include_all):
     user = get_current_user()
 
     if not user:
@@ -204,13 +201,13 @@ def get_problems():
 
                 ON p.id = v.problem_id
 
-            WHERE (%s = 'management' OR p.user_id = %s)
+            WHERE (%s = 1 OR %s = 'management' OR p.user_id = %s)
 
             GROUP BY p.id
 
             ORDER BY p.created_at DESC
             """,
-            (user["id"], user["role"], user["id"])
+            (user["id"], int(include_all), user["role"], user["id"])
         )
 
         problems = cursor.fetchall()
@@ -248,6 +245,18 @@ def get_problems():
     finally:
         cursor.close()
         connection.close()
+
+
+@problem_bp.route("/", methods=["GET"])
+@jwt_required()
+def get_problems():
+    return _list_problems(include_all=False)
+
+
+@problem_bp.route("/feed", methods=["GET"])
+@jwt_required()
+def get_problem_feed():
+    return _list_problems(include_all=True)
 
 
 @problem_bp.route("/<int:problem_id>/feedback", methods=["POST"])
@@ -478,6 +487,83 @@ def solve_problem(problem_id):
             "message": "Unable to update problem status"
         }), 500
 
+    finally:
+        cursor.close()
+        connection.close()
+
+
+@problem_bp.route("/solve-category", methods=["PATCH"])
+@jwt_required()
+def solve_problems_by_category():
+    user = get_current_user()
+
+    if not user or user["role"] != "management":
+        return jsonify({
+            "message": "Management access required"
+        }), 403
+
+    data = request.get_json(silent=True) or {}
+    category = data.get("category")
+
+    if not isinstance(category, str) or not category.strip():
+        return jsonify({
+            "message": "Problem category is required"
+        }), 400
+
+    category = category.strip()
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+
+    try:
+        cursor.execute("""
+            SELECT p.id, p.user_id, p.title
+            FROM problems p
+            JOIN problem_categories c ON c.id=p.category_id
+            WHERE c.name=%s AND p.status='Pending'
+            ORDER BY p.id
+            FOR UPDATE
+        """, (category,))
+        problems = cursor.fetchall()
+
+        if not problems:
+            connection.rollback()
+            return jsonify({
+                "message": "No pending problems found for this category"
+            }), 404
+
+        cursor.execute("""
+            UPDATE problems p
+            JOIN problem_categories c ON c.id=p.category_id
+            SET p.status='Solved'
+            WHERE c.name=%s AND p.status='Pending'
+        """, (category,))
+
+        if cursor.rowcount != len(problems):
+            raise RuntimeError("Problem count changed while solving category")
+
+        for problem in problems:
+            cursor.execute("""
+                INSERT INTO notifications
+                (user_id, title, message, problem_id)
+                VALUES (%s, %s, %s, %s)
+            """, (
+                problem["user_id"],
+                "Problem Solved",
+                "Your problem '" + problem["title"] + "' has been solved.",
+                problem["id"]
+            ))
+
+        connection.commit()
+        return jsonify({
+            "message": "Category problems marked as solved",
+            "solved_count": len(problems)
+        }), 200
+    except Exception as error:
+        connection.rollback()
+        print("Solve Problems by Category Error:", error)
+        return jsonify({
+            "message": "Unable to solve problems for this category"
+        }), 500
     finally:
         cursor.close()
         connection.close()

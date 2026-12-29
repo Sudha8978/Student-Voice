@@ -1,19 +1,23 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   testBackend,
   loginStudent,
   registerStudent,
   fetchProblems,
+  fetchProblemFeed,
+  fetchAnalysis,
   fetchUpdates,
   createProblem,
   createManagementUpdate,
   deleteProblem as deleteProblemRequest,
   solveProblem,
+  solveCategoryProblems,
   fetchNotifications,
   markAllNotificationsRead,
   markManagementUpdatesRead,
   submitProblemFeedback,
-  voteForProblem
+  voteForProblem,
+  removeVoteForProblem
 } from "./api";
 
 import {
@@ -75,17 +79,6 @@ function getData(key) {
   }
 }
 
-function hasVoted(problem, username) {
-  return Boolean(
-    problem.hasVoted ||
-    (
-      username &&
-      Array.isArray(problem.votedBy) &&
-      problem.votedBy.includes(username)
-    )
-  );
-}
-
 function saveData(key, data) {
   localStorage.setItem(key, JSON.stringify(data));
 }
@@ -98,7 +91,7 @@ function getCurrentUser() {
   }
 }
 
-function useProblems() {
+function useProblems(loadProblems = fetchProblems) {
   const [problems, setProblems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -108,7 +101,7 @@ function useProblems() {
     setError("");
 
     try {
-      const result = await fetchProblems();
+      const result = await loadProblems();
       setProblems(result);
       return result;
     } catch (requestError) {
@@ -118,13 +111,53 @@ function useProblems() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadProblems]);
 
   useEffect(() => {
     refreshProblems();
   }, [refreshProblems]);
 
   return { problems, loading, error, refreshProblems };
+}
+
+function useAnalysis() {
+  const [analysis, setAnalysis] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const isCurrent = useRef(true);
+
+  const refreshAnalysis = useCallback(async () => {
+    try {
+      const result = await fetchAnalysis();
+      if (isCurrent.current) {
+        setAnalysis(result);
+        setError("");
+      }
+      return result;
+    } catch (requestError) {
+      console.error(requestError);
+      if (isCurrent.current) {
+        setError(requestError.message || "Unable to load analysis");
+      }
+      return null;
+    } finally {
+      if (isCurrent.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    isCurrent.current = true;
+    refreshAnalysis();
+    const interval = window.setInterval(refreshAnalysis, 15000);
+    return () => {
+      isCurrent.current = false;
+      window.clearInterval(interval);
+    };
+  }, [refreshAnalysis]);
+
+  return { analysis, loading, error, refreshAnalysis };
 }
 
 function useUpdates() {
@@ -590,18 +623,13 @@ function Layout({ role, children }) {
 // HOME PAGE
 
 function Home({ role }) {
-  const { problems, loading, error } = useProblems();
+  const { analysis, loading, error } = useAnalysis();
+  const totals = analysis?.totals;
   const {
     updates,
     loading: loadingUpdates,
     error: updatesError
   } = useUpdates();
-  const pendingProblems = problems.filter(
-    problem => problem.status === "Pending"
-  ).length;
-  const solvedProblems = problems.filter(
-    problem => problem.status === "Solved"
-  ).length;
 
   return (
     <div className="content">
@@ -623,19 +651,19 @@ function Home({ role }) {
         <div className="stat-card">
           <AlertTriangle />
           <h3>Total Problems</h3>
-          <h1>{loading ? "..." : problems.length}</h1>
+          <h1>{loading ? "..." : Number(totals?.total_problems) || 0}</h1>
         </div>
 
         <div className="stat-card">
           <AlertTriangle />
           <h3>Pending Problems</h3>
-          <h1>{loading ? "..." : pendingProblems}</h1>
+          <h1>{loading ? "..." : Number(totals?.pending_problems) || 0}</h1>
         </div>
 
         <div className="stat-card solved-stat">
           <ThumbsUp />
           <h3>Solved Problems</h3>
-          <h1>{loading ? "..." : solvedProblems}</h1>
+          <h1>{loading ? "..." : Number(totals?.solved_problems) || 0}</h1>
         </div>
 
         <div className="stat-card">
@@ -659,10 +687,13 @@ function Home({ role }) {
 
       <div className="panel">
 
-        <h2>Problem Overview</h2>
+        <h2>Votes by Category</h2>
 
+        {loading && <p>Loading categories...</p>}
         {error && <p role="alert">{error}</p>}
-        <ProblemGraph problems={problems} />
+        {!loading && !error && (
+          <UniqueCategoryGraph problems={analysis?.problems || []} />
+        )}
 
       </div>
 
@@ -716,33 +747,6 @@ function Problems() {
       alert(requestError.message || "Unable to submit problem");
     } finally {
       setSubmitting(false);
-    }
-  }
-
-  async function vote(id) {
-    if (!user?.username) {
-      alert("Please log in to vote.");
-      return;
-    }
-
-    const problem = problems.find(p => p.id === id);
-
-    if (!problem) {
-      alert("Problem not found.");
-      return;
-    }
-
-    if (hasVoted(problem, user.username)) {
-      alert("You have already voted for this problem.");
-      return;
-    }
-
-    try {
-      await voteForProblem(id);
-      await refreshProblems();
-    } catch (requestError) {
-      console.error(requestError);
-      alert(requestError.message || "Unable to submit vote");
     }
   }
 
@@ -893,16 +897,7 @@ function Problems() {
             <p>
               Submitted by: {p.submittedBy || "Unknown"}
             </p>
-
-            <button
-              className="vote-btn"
-              onClick={() => vote(p.id)}
-              disabled={!user?.username || hasVoted(p, user.username)}
-            >
-              <ThumbsUp size={17} />
-              {p.votes || 0} Votes
-              {hasVoted(p, user?.username) ? " (Voted)" : ""}
-            </button>
+            {p.isOwner && <p>Votes received: {p.votes}</p>}
 
             {user?.username && p.isOwner && (
 
@@ -943,12 +938,14 @@ function Problems() {
 // NOTIFICATIONS
 
 function Notifications({ role }) {
+  const isStudent = role === "student";
+  const loadProblems = isStudent ? fetchProblemFeed : fetchProblems;
   const {
     problems,
     loading: loadingProblems,
     error: problemsError,
     refreshProblems
-  } = useProblems();
+  } = useProblems(loadProblems);
   const {
     notifications,
     loading: loadingNotifications,
@@ -956,9 +953,9 @@ function Notifications({ role }) {
     refreshNotifications
   } = useNotifications();
   const [solvingProblemId, setSolvingProblemId] = useState(null);
+  const [votingProblemId, setVotingProblemId] = useState(null);
   const [feedbackByNotification, setFeedbackByNotification] = useState({});
   const [submittingFeedbackId, setSubmittingFeedbackId] = useState(null);
-  const isStudent = role === "student";
 
   useEffect(() => {
     markAllNotificationsRead()
@@ -967,13 +964,9 @@ function Notifications({ role }) {
   }, [refreshNotifications]);
 
   useEffect(() => {
-    if (isStudent) {
-      return undefined;
-    }
-
     const interval = window.setInterval(refreshProblems, 15000);
     return () => window.clearInterval(interval);
-  }, [isStudent, refreshProblems]);
+  }, [refreshProblems]);
 
   async function markAsSolved(problemId) {
     try {
@@ -987,6 +980,29 @@ function Notifications({ role }) {
       alert(requestError.message || "Could not update problem status");
     } finally {
       setSolvingProblemId(null);
+    }
+  }
+
+  async function toggleVoteOnProblem(problemId) {
+    const problem = problems.find(item => item.id === problemId);
+
+    if (!problem || votingProblemId !== null) {
+      return;
+    }
+
+    try {
+      setVotingProblemId(problemId);
+      if (problem.hasVoted) {
+        await removeVoteForProblem(problemId);
+      } else {
+        await voteForProblem(problemId);
+      }
+      await refreshProblems();
+    } catch (requestError) {
+      console.error(requestError);
+      alert(requestError.message || "Unable to submit vote");
+    } finally {
+      setVotingProblemId(null);
     }
   }
 
@@ -1020,12 +1036,44 @@ function Notifications({ role }) {
     }
   }
 
-  const loading = isStudent ? loadingNotifications : loadingProblems;
-  const error = isStudent
-    ? notificationsError
-    : notificationsError || problemsError;
+  const loading = loadingNotifications || loadingProblems;
+  const error = notificationsError || problemsError;
   const feedbackNotifications = notifications.filter(
     notification => notification.title === "Student Feedback"
+  );
+  const problemNotifications = notifications.filter(
+    notification => notification.title === "New Problem Submitted"
+  );
+  const notifiedProblemIds = new Set(
+    problemNotifications.map(notification => notification.problem_id)
+  );
+  const problemSubmissions = [
+    ...problemNotifications.map(notification => ({
+      key: `notification-${notification.id}`,
+      notification,
+      problem: problems.find(item => item.id === notification.problem_id)
+    })),
+    ...problems
+      .filter(problem => !notifiedProblemIds.has(problem.id))
+      .map(problem => ({ key: `problem-${problem.id}`, problem }))
+  ];
+  const otherNotifications = notifications.filter(
+    notification => notification.title !== "New Problem Submitted"
+  );
+  const studentNotificationCards = [
+    ...problems.map(problem => ({
+      key: `problem-${problem.id}`,
+      createdAt: problem.created_at,
+      problem
+    })),
+    ...otherNotifications.map(notification => ({
+      key: `notification-${notification.id}`,
+      createdAt: notification.created_at,
+      notification
+    }))
+  ].sort(
+    (left, right) =>
+      new Date(right.createdAt || 0) - new Date(left.createdAt || 0)
   );
 
   return (
@@ -1038,50 +1086,78 @@ function Notifications({ role }) {
           {loading && <p>Loading notifications...</p>}
           {error && <p role="alert">{error}</p>}
 
-          <>
-            {notifications.map(notification => (
-              <div className="problem-item" key={notification.id}>
-                <Bell />
-                <h3>{notification.title}</h3>
-                <p>{notification.message}</p>
-                <small>{notification.date}</small>
+          {studentNotificationCards.map(({ key, problem, notification }) => (
+            <div className="problem-item" key={key}>
+              {problem ? (
+                <>
+                  <Bell />
+                  <h3>{problem.title}</h3>
+                  <p>{problem.description}</p>
+                  <p>Submitted by: {problem.submittedBy}</p>
+                  {problem.image && (
+                    <img
+                      className="proof-image"
+                      src={problem.image}
+                      alt="Problem attachment"
+                    />
+                  )}
+                  <p>Status: {problem.status}</p>
+                  <p>Votes received: {problem.votes}</p>
+                  <small>{problem.date}</small>
+                  <button
+                    className="vote-btn"
+                    onClick={() => toggleVoteOnProblem(problem.id)}
+                    disabled={votingProblemId !== null}
+                  >
+                    <ThumbsUp size={17} />
+                    {problem.hasVoted ? "Remove Vote" : "Vote"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Bell />
+                  <h3>{notification.title}</h3>
+                  <p>{notification.message}</p>
+                  <small>{notification.date}</small>
 
-                {notification.title === "Problem Solved" && (
-                  notification.feedback ? (
-                    <p className="feedback-confirmation">
-                      Your feedback: {notification.feedback}
-                    </p>
-                  ) : (
-                    <div className="feedback-form">
-                      <textarea
-                        value={feedbackByNotification[notification.id] || ""}
-                        onChange={event => setFeedbackByNotification({
-                          ...feedbackByNotification,
-                          [notification.id]: event.target.value
-                        })}
-                        placeholder="Thank you sir. Type your feedback..."
-                      />
-                      <button
-                        className="solve-btn"
-                        onClick={() => submitFeedback(notification.id)}
-                        disabled={submittingFeedbackId === notification.id}
-                      >
-                        {submittingFeedbackId === notification.id
-                          ? "Submitting..."
-                          : "Send Feedback"}
-                      </button>
-                    </div>
-                  )
-                )}
-              </div>
-            ))}
-
-            {!loadingNotifications &&
-              !notificationsError &&
-              notifications.length === 0 && (
-                <p>No notifications available.</p>
+                  {notification.title === "Problem Solved" && (
+                    notification.feedback ? (
+                      <p className="feedback-confirmation">
+                        Your feedback: {notification.feedback}
+                      </p>
+                    ) : (
+                      <div className="feedback-form">
+                        <textarea
+                          value={feedbackByNotification[notification.id] || ""}
+                          onChange={event => setFeedbackByNotification({
+                            ...feedbackByNotification,
+                            [notification.id]: event.target.value
+                          })}
+                          placeholder="Thank you sir. Type your feedback..."
+                        />
+                        <button
+                          className="solve-btn"
+                          onClick={() => submitFeedback(notification.id)}
+                          disabled={submittingFeedbackId === notification.id}
+                        >
+                          {submittingFeedbackId === notification.id
+                            ? "Submitting..."
+                            : "Send Feedback"}
+                        </button>
+                      </div>
+                    )
+                  )}
+                </>
               )}
-          </>
+            </div>
+          ))}
+
+          {!loadingNotifications &&
+            !loadingProblems &&
+            !error &&
+            studentNotificationCards.length === 0 && (
+              <p>No notifications available.</p>
+            )}
         </div>
       ) : (
         <>
@@ -1109,22 +1185,26 @@ function Notifications({ role }) {
           <div className="panel">
             <h2>Student Problem Submissions</h2>
 
-            {problems.map(problem => (
-              <div className="problem-item" key={problem.id}>
+            {problemSubmissions.map(({ key, notification, problem }) => (
+              <div className="problem-item" key={key}>
                 <Bell />
-                <h3>{problem.title}</h3>
-                <p>{problem.description}</p>
-                <p>Submitted by: {problem.submittedBy}</p>
-                {problem.image && (
+                <h3>{notification ? notification.title : problem.title}</h3>
+                {notification && <p>{notification.message}</p>}
+                {problem && <p>{problem.description}</p>}
+                {problem && <p>Submitted by: {problem.submittedBy}</p>}
+                <p>
+                  Votes received: {notification?.vote_count ?? problem?.votes ?? 0}
+                </p>
+                {problem?.image && (
                 <img
                   className="proof-image"
                   src={problem.image}
                   alt="Problem attachment"
                 />
                 )}
-                <p>Status: {problem.status}</p>
-                <small>{problem.date}</small>
-                {problem.status === "Pending" && (
+                {problem && <p>Status: {problem.status}</p>}
+                <small>{notification?.date || problem?.date}</small>
+                {problem?.status === "Pending" && (
                 <button
                   className="solve-btn"
                   onClick={() => markAsSolved(problem.id)}
@@ -1140,7 +1220,7 @@ function Notifications({ role }) {
 
             {!loadingProblems &&
               !problemsError &&
-              problems.length === 0 && (
+              problemSubmissions.length === 0 && (
                 <p>No student problem submissions available.</p>
               )}
           </div>
@@ -1151,53 +1231,107 @@ function Notifications({ role }) {
   );
 }
 
-// ANALYSIS GRAPH
+function UniqueCategoryGraph({ problems }) {
+  const votesByCategory = new Map();
 
-function ProblemGraph({ problems }) {
-  const data = problems.map(p => ({
-    name:
-      p.title.length > 15
-        ? p.title.slice(0, 15) + "..."
-        : p.title,
-    votes: p.votes || 0
+  problems.forEach(problem => {
+    const category = problem.category || problem.title;
+    if (!category) return;
+
+    votesByCategory.set(
+      category,
+      (votesByCategory.get(category) || 0) + (Number(problem.votes) || 0)
+    );
+  });
+
+  const data = Array.from(votesByCategory, ([name, votes]) => ({
+    name,
+    votes
   }));
 
   return (
     <div className="graph">
-
-      <ResponsiveContainer
-        width="100%"
-        height={300}
-      >
-
+      <ResponsiveContainer width="100%" height={300}>
         <BarChart data={data}>
-
-          <XAxis
-            dataKey="name"
-            stroke="#9bcaff"
-          />
-
-          <YAxis stroke="#9bcaff" />
-
+          <XAxis dataKey="name" stroke="#9bcaff" />
+          <YAxis allowDecimals={false} stroke="#9bcaff" />
           <Tooltip />
-
-          <Bar
-            dataKey="votes"
-            fill="#168cff"
-          />
-
+          <Bar dataKey="votes" fill="#168cff" />
         </BarChart>
-
       </ResponsiveContainer>
-
     </div>
   );
 }
 
 // ANALYSIS PAGE
 
-function Analysis() {
-  const { problems, loading, error } = useProblems();
+function Analysis({ role }) {
+  const {
+    analysis,
+    loading,
+    error,
+    refreshAnalysis
+  } = useAnalysis();
+  const {
+    problems: managementProblems,
+    loading: loadingManagementProblems,
+    error: managementProblemsError,
+    refreshProblems
+  } = useProblems();
+  const [searchTerm, setSearchTerm] = useState("");
+  const [solvingCategory, setSolvingCategory] = useState(null);
+  const problems = analysis?.problems || [];
+  const isManagement = role === "management";
+  const searchKey = searchTerm.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const matchingProblems = isManagement && searchKey
+    ? managementProblems.filter(problem => {
+        const searchableText = [
+          problem.category,
+          problem.title,
+          problem.description
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .replace(/[^a-z0-9]/g, "");
+
+        return problem.status === "Pending" &&
+          searchableText.includes(searchKey);
+      })
+    : [];
+  const problemGroups = new Map();
+
+  matchingProblems.forEach(problem => {
+    const category = problem.category || problem.title;
+    if (!problemGroups.has(category)) {
+      problemGroups.set(category, []);
+    }
+    problemGroups.get(category).push(problem);
+  });
+
+  async function solveCategory(category, problemCount) {
+    const confirmed = window.confirm(
+      `Mark all ${problemCount} pending "${category}" problems as solved? Notifications will be sent to their submitters.`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    try {
+      setSolvingCategory(category);
+      const result = await solveCategoryProblems(category);
+      await Promise.all([refreshProblems(), refreshAnalysis()]);
+      alert(
+        `${result.solved_count} problems marked as solved. Notifications sent to their submitters.`
+      );
+    } catch (requestError) {
+      console.error(requestError);
+      alert(requestError.message || "Unable to solve category problems");
+    } finally {
+      setSolvingCategory(null);
+    }
+  }
 
   return (
     <div className="content">
@@ -1206,13 +1340,75 @@ function Analysis() {
 
       <div className="panel">
 
-        <h2>Problem Voting Analysis</h2>
+        <h2>Votes by Category</h2>
 
-        {loading && <p>Loading problems...</p>}
+        {loading && <p>Loading categories...</p>}
         {error && <p role="alert">{error}</p>}
-        {!loading && !error && <ProblemGraph problems={problems} />}
+        {!loading &&
+          !error &&
+          problems.length === 0 && (
+          <p>No problem categories available.</p>
+        )}
+        {!loading &&
+          !error &&
+          problems.length > 0 && (
+          <UniqueCategoryGraph problems={problems} />
+        )}
 
       </div>
+
+      {isManagement && (
+        <div className="panel">
+          <h2>Search and Solve by Category</h2>
+          <label htmlFor="analysis-category-search">
+            Search problem category
+          </label>
+          <input
+            id="analysis-category-search"
+            value={searchTerm}
+            onChange={event => setSearchTerm(event.target.value)}
+            placeholder="Search Wi-Fi, Food, Hostel..."
+          />
+
+          {loadingManagementProblems && <p>Loading problems...</p>}
+          {managementProblemsError && (
+            <p role="alert">{managementProblemsError}</p>
+          )}
+          {!loadingManagementProblems &&
+            !managementProblemsError &&
+            !searchKey && (
+              <p>Search a category to see its pending problems.</p>
+            )}
+          {!loadingManagementProblems &&
+            !managementProblemsError &&
+            searchKey &&
+            problemGroups.size === 0 && (
+              <p>No pending problems match this search.</p>
+            )}
+
+          {Array.from(problemGroups.entries()).map(([category, group]) => (
+            <div className="problem-item" key={category}>
+              <h3>{category} ({group.length} pending)</h3>
+              {group.map(problem => (
+                <div key={problem.id}>
+                  <p>{problem.description}</p>
+                  <p>Submitted by: {problem.submittedBy}</p>
+                  <p>Votes received: {problem.votes}</p>
+                </div>
+              ))}
+              <button
+                className="solve-btn"
+                onClick={() => solveCategory(category, group.length)}
+                disabled={solvingCategory !== null}
+              >
+                {solvingCategory === category
+                  ? "Solving..."
+                  : `Mark all ${group.length} as Solved`}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
 
     </div>
   );
@@ -1366,8 +1562,8 @@ function DashboardRoute() {
     screen = <Notifications role={role} />;
   }
 
-  else if (page === "analysis") {6
-    screen = <Analysis />;
+  else if (page === "analysis") {
+    screen = <Analysis role={role} />;
   }
 
   else if (page === "updates") {
